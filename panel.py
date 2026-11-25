@@ -266,7 +266,31 @@ def loop(interval):
             return
         CFG.write_text(json.dumps(cfg), encoding="utf-8")
     swirl_grade_var.trace_add("write", save_swirl_grade)
-    swirl_ev = {}  # место на поле -> детектор появления (у каждого водоворота своё)
+    swirl_gap_var = tk.StringVar(value=str(cfg.get("swirl_gap", 1.0)))
+    tk.Label(strow, text="между бросками").pack(side="left")
+    tk.Entry(strow, textvariable=swirl_gap_var, width=4).pack(side="left")
+    tk.Label(strow, text="с").pack(side="left")
+
+    def save_swirl_gap(*_):
+        try:
+            cfg["swirl_gap"] = float(swirl_gap_var.get().replace(",", "."))
+        except ValueError:
+            return
+        CFG.write_text(json.dumps(cfg), encoding="utf-8")
+    swirl_gap_var.trace_add("write", save_swirl_gap)
+    swirl_resume_var = tk.StringVar(value=str(cfg.get("swirl_resume_delay", 1.0)))
+    tk.Label(strow, text="запуск через").pack(side="left")
+    tk.Entry(strow, textvariable=swirl_resume_var, width=4).pack(side="left")
+    tk.Label(strow, text="с").pack(side="left")
+
+    def save_swirl_resume(*_):
+        try:
+            cfg["swirl_resume_delay"] = float(swirl_resume_var.get().replace(",", "."))
+        except ValueError:
+            return
+        CFG.write_text(json.dumps(cfg), encoding="utf-8")
+    swirl_resume_var.trace_add("write", save_swirl_resume)
+    # состояние «обработан/сброс» водоворотов — в st["swirl_seen"] внутри step_inner
     for k in icons:
         for kind, text in (("full", "заполнен (жёлтая рамка)"), ("plus", "получил первый плюс")):
             key = f"{k}_{kind}"
@@ -389,6 +413,11 @@ def loop(interval):
 
     def mlog(text):
         print(time.strftime("%H%M%S"), "ЦЕПОЧКА", text, f"[игра: {st.get('state')}]", flush=True)
+        try:
+            with open(HERE / "waves" / "chain.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{text}\t[игра: {st.get('state')}]\n")
+        except OSError:
+            pass
 
     def after_click(point):
         if point == "A":  # после первого щелчка появляется заморозка — собираем образцы
@@ -571,20 +600,35 @@ def loop(interval):
             policy.chain_end()
         return False
 
+    def swirl_log(msg):
+        try:
+            with open(HERE / "waves" / "swirl.log", "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S") + "\t" + msg + "\n")
+        except OSError:
+            pass
+
     def swirl_wait(stamp):
-        """Бросок в водоворот идёт своим потоком. Кончился — снять паузу (или оставить при ошибке)."""
+        """Бросок в водоворот идёт своим потоком. Кончился — снять паузу (если ставили сами) или оставить чужую."""
         job = st["swirl_job"]
         if not job.get("done"):
             status.set("бросок в водоворот идёт")
             return True
         st["swirl_job"] = None
         err = job.get("err")
+        why = None if err else "пульт на стопе" if policy.hold else blocker(wave=False)
         if err:
+            swirl_log(f"ошибка: {err}")
             print(stamp, "ВОДОВОРОТ: ошибка, игра оставлена на паузе:", err, flush=True)
+        elif why:
+            swirl_log(f"готово, игра оставлена на паузе: {why}")
+            print(stamp, f"ВОДОВОРОТ: готово, игра оставлена на паузе: {why}", flush=True)
+        if err or why:
             winsound.MessageBeep()
             policy.chain_end(paused=True)
         else:
+            swirl_log("готово, снимаю паузу")
             print(stamp, "ВОДОВОРОТ: готово, снимаю паузу", flush=True)
+            st["speed"] = 3  # запуск на 3x (три стрелочки вправо)
             policy.chain_space("run")
             policy.chain_end()
         return False
@@ -684,21 +728,29 @@ def loop(interval):
         found = {(x // 8, y // 8) for x, y in swirl_pts}
         swirl_now.set(f"сейчас: {len(found)}")
         st["swirls"] = len(found)
-        for key in found - swirl_ev.keys():
-            swirl_ev[key] = filled(confirm=2, release=30)  # снаряды заслоняют на миг — «снова нет» только через 3 с
-        for key, det in swirl_ev.items():
-            if not det(key in found):
-                continue
-            if checks["swirl_throw"].get():
-                # бросок 2 копий: пауза -> поток -> снять паузу (по мере пожелтения каждого водоворота)
-                if (not st.get("swirl_pending") and not chain.on and not policy.hold and not policy.busy()
-                        and st.get("state") == "run" and t - st["start"] >= 1.0):
-                    policy.chain_begin()
-                    policy.chain_space("pause")
-                    st["swirl_pending"] = t
-                    st["swirl_points"] = [(x + 14, y + 14) for x, y in swirl_pts]
-                    print(stamp, f"ВОДОВОРОТ: жёлтая рамка ({key[0] * 8},{key[1] * 8}) — пауза, бросаю 2 камня", flush=True)
-            elif checks["swirl"].get():
+        seen = st.setdefault("swirl_seen", {})  # key -> кадров подряд «не жёлтый» (сброс через 3 с)
+        for key in list(seen):
+            if key in found:
+                seen[key] = 0
+            else:
+                seen[key] += 1
+                if seen[key] > 30:
+                    del seen[key]
+        new = [k for k in found if k not in seen]
+        if new and checks["swirl_throw"].get():
+            # бросок 2 копий: всегда сначала пауза (щелчок «II» идемпотентен), потом поток, потом снять паузу (или оставить по блокеру)
+            if (not st.get("swirl_pending") and not chain.on and not policy.hold and not policy.busy()
+                    and st.get("state") in ("run", "pause") and t - st["start"] >= 1.0):
+                st["swirl_points"] = [(x + 14, y + 14) for x, y in swirl_pts if (x // 8, y // 8) in new]
+                policy.chain_begin()
+                policy.chain_space("pause")
+                st["swirl_pending"] = t
+                seen.update({k: 0 for k in new})
+                swirl_log(f"жёлтая рамка {[(k[0] * 8, k[1] * 8) for k in new]} — пауза и бросок 2 камней")
+                print(stamp, "ВОДОВОРОТ: пауза и бросок 2 камней в", [(k[0] * 8, k[1] * 8) for k in new], flush=True)
+        elif new and checks["swirl"].get():
+            for key in new:
+                seen[key] = 0
                 event(stamp, t, f"водоворот в жёлтой рамке ({key[0] * 8},{key[1] * 8})", "swirl", key[0] * 8, key[1] * 8)
         if st.get("state") == "pause":  # Иван: блоки искать только на паузе — полоса стоит, разделители чёткие
             st["blocks"] = wave_blocks(full)  # блоки полосы волн с центрами — потом по ним щёлкать
@@ -765,20 +817,32 @@ def loop(interval):
             st["swirl_pending"] = None
             src, grade = gems.get("swirl"), int(cfg.get("swirl_grade", 1))
             if not src or not points:
+                swirl_log(f"нет ячейки камня ({src}) или точек ({points}) — паузу снимаю")
                 policy.chain_space("run")
                 policy.chain_end()
                 print(stamp, "ВОДОВОРОТ: нет ячейки камня или водоворотов — паузу снимаю", flush=True)
             else:
+                swirl_log(f"запуск броска: src={src} grade={grade} points={points}")
+                try:
+                    resume_delay = max(0.0, float(cfg.get("swirl_resume_delay", 1.0)))
+                except (TypeError, ValueError):
+                    resume_delay = 1.0
+                try:
+                    gap = max(0.0, float(cfg.get("swirl_gap", 1.0)))
+                except (TypeError, ValueError):
+                    gap = 1.0
                 box = st["swirl_job"] = {}
 
                 def job():
                     try:
-                        enrage.throw_copies(hwnd, src, points, grade, times=2)
+                        enrage.throw_copies(hwnd, src, points, grade, times=2, check_grade=False, gap=gap)
+                        time.sleep(resume_delay)  # подождать перед запуском игры (настраивается)
                     except BaseException as e:  # и SystemExit: пульт не закрывать
                         box["err"] = e
                     box["done"] = True
                 threading.Thread(target=job, daemon=True).start()
         elif st.get("swirl_pending") and t - st["swirl_pending"] > policy.wait + 5:
+            swirl_log("игра не встала на паузу — отменено")
             print(stamp, "ВОДОВОРОТ: игра не встала на паузу — отменено", flush=True)
             st["swirl_pending"] = None
             policy.chain_end()

@@ -471,28 +471,34 @@ def throw_copy(h, src, points, want):
     throw_copies(h, src, points, want, times=1)
 
 
-def throw_copies(h, src, points, want, times=2):
+def throw_copies(h, src, points, want, times=2, check_grade=True, gap=0.0):
     """Бросок times копий камня в каждую точку (маленькие волны, водовороты): навести на камень src, D — копия
-    ложится в SLOT, B, перетащить копию на точку. Оригинал остаётся на месте (Иван, 20.10; водоворот — 25.11)."""
+    ложится в инвентарь, B, перетащить копию на точку. Оригинал остаётся на месте (Иван, 20.10; водоворот — 25.11).
+    check_grade=False — не проверять уровень камня (водоворот: ячейку задаёт сам Иван). gap — пауза между бросками."""
     was_pos, was_fg = win32gui.GetCursorPos(), win32gui.GetForegroundWindow()
     focus(h)
     try:
         for x, y in points:
-            for _ in range(times):
+            for i in range(times):
                 set_bomb(h, False)
-                must_grade(h, src, want)
-                capture.real_hover(h, *src)
+                if check_grade:
+                    must_grade(h, src, want)
+                else:
+                    _tip(h, *src)  # надёжное наведение на камень (как в must_grade), без проверки уровня
                 time.sleep(0.3)
-                sx, sy = SLOT
-                before = snap(h)[sy - 10:sy + 10, sx - 10:sx + 10]
+                before = inv(h)
                 press(0x44, 0x20)  # D
                 time.sleep(0.4)
-                after = snap(h)[sy - 10:sy + 10, sx - 10:sx + 10]
-                if cv2.absdiff(before, after).mean() < 10:
-                    raise RuntimeError("копия камня не появилась в правой нижней ячейке")
+                diff = cv2.absdiff(before, inv(h)).max(axis=2) > 40  # куда легла копия — по разнице в инвентаре
+                ys, xs = diff.nonzero()
+                if len(xs) < 50:
+                    raise RuntimeError("копия камня не появилась в инвентаре")
+                slot = (INV[0] + int(xs.mean()), INV[1] + int(ys.mean()))
                 if not set_bomb(h, True):
                     raise RuntimeError("режим бомбы не включился")
-                drag(h, SLOT, (x, y))
+                drag(h, slot, (x, y))
+                if gap and i < times - 1:
+                    time.sleep(gap)  # пауза между бросками
     finally:
         set_bomb(h, False)
         ctypes.windll.user32.SetCursorPos(*was_pos)
