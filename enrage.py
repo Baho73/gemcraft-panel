@@ -128,14 +128,10 @@ def wave_info(h, x, y, away=True, bombs=True):
 
 
 def _wave_info(h, x, y, rec, away=True, bombs=True):
-    """Подсказки нет — нажать «.» (подсказки могли выключить) и проверить снова; не помогло — «.» назад."""
+    """Подсказки волн: «.» Иван включает/выключает сам — пульт их не переключает (25.11)."""
     full, b = _tip(h, x, y, away)
     if not b:
-        dot()
-        full, b = _tip(h, x, y, away)
-        if not b:
-            dot()
-            return None, None
+        return None, None
     bx, by, bw, bh = b
     crop = full[by:by + bh, bx:bx + bw]
     lines, alt = ocr(crop), ocr(crop, net=False)  # два способа: сеть и Windows (Иван, 23.10: консенсус)
@@ -290,21 +286,47 @@ def inv(h):
     return snap(h, False)[y0:y1, x0:x1]
 
 
-def grade(h, p):
-    """Уровень камня под точкой p по подсказке «Grade N Gem»; не прочитан — None."""
+def _info(h, p, want):
+    """Убедиться, что подсказки (info panels) включены (want=True) или выключены (want=False): навести на p и проверить
+    по tooltip_box; не то состояние — «.» и проверить снова."""
     for _ in range(3):
-        full, b = _tip(h, *p)
-        if b:
-            bx, by, bw, bh = b
-            crop = full[by:by + bh, bx:bx + bw]
-            for net in (True, False):  # сеть не уверена в «87» — «?»; Windows номер камня читает (23.10)
-                m = re.search(r"Grade (\d+) Gem", " ".join(ocr(crop, net=net)), re.I)  # OCR: «GradE 61 GEM»
-                if m:
-                    return int(m.group(1))
-    try:  # разобрать потом: подсказки не было или не прочиталась (23.10)
-        cv2.imwrite(str(HERE / "waves" / f"grade_fail_{time.strftime('%Y%m%d-%H%M%S')}.png"), full)
-    except Exception:
-        pass
+        capture.real_hover(h, *p)
+        time.sleep(0.5)
+        has = tooltip_box(snap(h)) is not None
+        if has == want:
+            return True
+        dot()
+    return False
+
+
+def grade(h, p):
+    """Уровень камня под точкой p по подсказке «Grade N Gem»; не прочитан — None.
+    Подсказки (info panels, «.») пульт трогает только здесь: если выключены — включает на время чтения и выключает
+    после; если Иван сам включил — оставляет включёнными (25.11)."""
+    capture.real_hover(h, *p)
+    time.sleep(0.5)
+    was_on = tooltip_box(snap(h)) is not None
+    if not was_on:
+        _info(h, p, True)  # включить подсказки на время чтения
+    full = None
+    try:
+        for _ in range(3):
+            full, b = _tip(h, *p)
+            if b:
+                bx, by, bw, bh = b
+                crop = full[by:by + bh, bx:bx + bw]
+                for net in (True, False):  # сеть не уверена в «87» — «?»; Windows номер камня читает (23.10)
+                    m = re.search(r"Grade (\d+) Gem", " ".join(ocr(crop, net=net)), re.I)  # OCR: «GradE 61 GEM»
+                    if m:
+                        return int(m.group(1))
+    finally:
+        if not was_on:
+            _info(h, p, False)  # вернуть как было — выключить
+    if full is not None:  # разобрать потом: подсказки не было или не прочиталась (23.10)
+        try:
+            cv2.imwrite(str(HERE / "waves" / f"grade_fail_{time.strftime('%Y%m%d-%H%M%S')}.png"), full)
+        except Exception:
+            pass
     return None
 
 
