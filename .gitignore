@@ -44,3 +44,7 @@ fix-silent-tasks.ps1
 -=chat-log=-.txt
 # сборка Rust-оптимизатора
 recipe-opt/target/
+
+gemforce-tables/table_mgcomb_full
+gemforce-tables/mgcomb.d/
+gemforce-tables/mgcexact.d/

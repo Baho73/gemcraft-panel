@@ -1,34 +1,42 @@
-// Поиск мана-рецептов >4M с ограничением пиковых слотов (<=36).
-// Метрика: Growth = ln(Power)/ln(cost) — эффективность на единицу ЦЕНЫ КАМНЯ.
-// Механика: камень подставляется вместо первого базового m, cost умножается.
+// Поиск мана-рецептов (combine) методом gemforce: DP-пул с Pareto-компрессией по (leech, blood).
+// Отличие от прежней версии: храним НЕ топ-K по Power, а Pareto-фронт — камни, не доминируемые
+// друг другом по обоим статам. Это сохраняет варианты, нужные для будущих объединений.
+// Ограничения: |Δgrade| <= 2 при combine, пик слотов <= 36, cost до 1e40.
 //
-// Два режима:
-//   1) scan  — перебор склеек встроенных рецептов (быстро, точные статы)
-//   2) build — DP-пул малых + жадная достройка дерева из базовых m
+// Механика combine (Gem.cs): result = c1*max(v1,v2) + c2*min(v1,v2), коэффициенты по Δgrade.
+// Mana power = leech * blood. Growth = ln(power)/ln(cost).
 //
-// Запуск: cargo run --release -- scan|build
+// Режимы:
+//   build <max_cost>  — построить пул до max_cost, вывести лучшие рецепты >6.45M
+//   query <cost>      — лучший рецепт заданной стоимости из пула
+//
+// Запуск: cargo run --release -- build 10000000
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const MAX_SLOTS: u32 = 36;
+// cost храним как f64 для больших значений (до 1e40), u64 не вмещает.
+// Но индексы пула — u64 до разумного предела; для >1e19 используем f64 cost.
+const MAX_COST_F: f64 = 1e40;
 
 #[derive(Clone, Copy, Debug)]
 struct Gem {
     grade: u32,
-    cost: u64,
-    blood: f64,
+    cost: f64,
     leech: f64,
+    blood: f64,
+    peak: u32,
 }
 
 impl Gem {
     fn base_m() -> Self {
-        Gem { grade: 0, cost: 1, blood: 1.0, leech: 1.0 }
+        Gem { grade: 0, cost: 1.0, leech: 1.0, blood: 1.0, peak: 1 }
     }
     fn power(&self) -> f64 {
         self.leech * self.blood
     }
     fn growth(&self) -> f64 {
-        if self.cost <= 1 { 0.0 } else { self.power().ln() / (self.cost as f64).ln() }
+        if self.cost <= 1.0 { 0.0 } else { self.power().ln() / self.cost.ln() }
     }
 }
 
@@ -46,255 +54,130 @@ fn combine(a: &Gem, b: &Gem) -> Gem {
     } else {
         (g1.grade.max(g2.grade), (0.80, 0.27), (0.90, 0.38))
     };
+    // пик слотов: post-order, left вычислен (1 камень), right требует свой пик
+    let peak = a.peak.max(1 + b.peak);
     Gem {
         grade,
         cost: g1.cost + g2.cost,
-        blood: cc(g1.blood, g2.blood, kb.0, kb.1),
         leech: cc(g1.leech, g2.leech, kl.0, kl.1),
+        blood: cc(g1.blood, g2.blood, kb.0, kb.1),
+        peak,
     }
 }
 
-// Встроенные рецепты: точные статы из Python-модели (recipes_study.py).
-// (cost, grade_игровой, leech, blood, пик_слотов)
-fn builtin() -> Vec<(u64, u32, f64, f64, u32)> {
-    vec![
-        (8, 3, 2.7634, 1.3266, 3),
-        (16, 4, 3.8996, 1.4596, 4),
-        (32, 5, 5.5285, 1.6127, 5),
-        (64, 6, 7.8613, 1.7799, 6),
-        (128, 7, 11.1214, 1.9602, 7),
-        (256, 7, 15.7797, 2.1664, 7),
-        (512, 8, 22.4497, 2.3927, 8),
-        (1024, 9, 31.9827, 2.6431, 9),
-        (2048, 10, 45.5241, 2.9181, 10),
-        (4096, 11, 64.7648, 3.2249, 11),
-        (8192, 12, 92.1633, 3.5648, 12),
-        (16384, 13, 131.0645, 3.9365, 13),
-        (32768, 14, 186.5228, 4.3485, 14),
-        (65536, 15, 265.4749, 4.8051, 15),
-        (131072, 16, 377.6949, 5.3040, 16),
-        (262144, 17, 537.3117, 5.8638, 17),
-        (524288, 18, 764.4318, 6.4773, 18),
-        (724411, 18, 903.8700, 6.7748, 18),
-        (1048576, 19, 1088.2700, 7.1407, 19),
-        (1451480, 19, 1288.7600, 7.4890, 19),
-        (2097152, 20, 1549.3400, 7.8890, 20),
-        (3070075, 20, 1888.0879, 8.3388, 20),
-        (4194304, 20, 2207.0500, 8.7097, 20),
-    ]
-}
+// Pareto-компрессия 2D + кэп размера. Без кэпа пул растёт экспоненциально.
+// gemforce использует SIZE=100/2000 для temp pools; здесь кэп на итоговый пул.
+const POOL_CAP: usize = 64;
 
-fn gem_of(e: &(u64, u32, f64, f64, u32)) -> Gem {
-    Gem { grade: e.1 - 1, cost: e.0, leech: e.2, blood: e.3 }
-}
-
-// Пик слотов сбалансированного дерева из n частей с пиками peaks.
-fn slots_balanced(max_peak: u32, n: usize) -> u32 {
-    let levels = if n > 1 { (n as f64).log2().ceil() as u32 } else { 0 };
-    max_peak + levels
-}
-
-fn scan() {
-    let t0 = std::time::Instant::now();
-    let bi = builtin();
-    let base = bi.iter().find(|e| e.0 == 3070075).unwrap();
-    let bg = gem_of(base).growth();
-    println!("Эталон 3M: Growth={:.6} slots={}", bg, base.4);
-
-    let mut best: HashMap<u64, (f64, Gem, u32, String)> = HashMap::new();
-
-    // N одинаковых частей
-    for e in &bi {
-        if e.0 < 4096 { continue; }
-        let g = gem_of(e);
-        for n in 2..=64usize {
-            let nc = e.0 * n as u64;
-            if nc <= 4194304 { continue; }
-            if nc > 2_000_000_000 { break; }
-            let pk = slots_balanced(e.4, n);
-            if pk > MAX_SLOTS { break; }
-            let mut acc = g;
-            for _ in 1..n { acc = combine(&acc, &g); }
-            let gr = acc.growth();
-            let desc = format!("{}x{}", n, e.0);
-            best.entry(nc).and_modify(|v| { if gr > v.0 { *v = (gr, acc, pk, desc.clone()); } })
-                .or_insert((gr, acc, pk, desc));
+fn pareto_compress(pool: &mut Vec<Gem>) {
+    if pool.len() <= 1 { return; }
+    pool.sort_by(|a, b| b.leech.partial_cmp(&a.leech).unwrap().then(b.blood.partial_cmp(&a.blood).unwrap()));
+    let mut kept: Vec<Gem> = Vec::new();
+    let mut best_blood = f64::NEG_INFINITY;
+    for g in pool.iter() {
+        if g.blood > best_blood {
+            kept.push(*g);
+            best_blood = g.blood;
         }
     }
-
-    // Смешанные комбинации 2..4 частей из больших
-    let big: Vec<&(u64, u32, f64, f64, u32)> = bi.iter().filter(|e| e.0 >= 262144).collect();
-    for k in 2..=4usize {
-        let mut idx = vec![0usize; k];
-        loop {
-            let combo: Vec<&(u64, u32, f64, f64, u32)> = idx.iter().map(|&i| big[i]).collect();
-            let nc: u64 = combo.iter().map(|e| e.0).sum();
-            if nc > 4194304 && nc <= 2_000_000_000 {
-                let mp = combo.iter().map(|e| e.4).max().unwrap();
-                let pk = slots_balanced(mp, k);
-                if pk <= MAX_SLOTS {
-                    let gs: Vec<Gem> = combo.iter().map(|e| gem_of(e)).collect();
-                    let mut cur = gs.clone();
-                    while cur.len() > 1 {
-                        let mut nxt = Vec::new();
-                        let mut i = 0;
-                        while i + 1 < cur.len() { nxt.push(combine(&cur[i], &cur[i + 1])); i += 2; }
-                        if cur.len() % 2 == 1 { nxt.push(cur[cur.len() - 1]); }
-                        cur = nxt;
-                    }
-                    let gr = cur[0].growth();
-                    let desc = combo.iter().map(|e| e.0.to_string()).collect::<Vec<_>>().join("+");
-                    best.entry(nc).and_modify(|v| { if gr > v.0 { *v = (gr, cur[0], pk, desc.clone()); } })
-                        .or_insert((gr, cur[0], pk, desc));
-                }
-            }
-            // следующий мультимножество
-            let mut pos = k;
-            loop {
-                if pos == 0 { break; }
-                pos -= 1;
-                idx[pos] += 1;
-                if idx[pos] < big.len() {
-                    for j in pos + 1..k { idx[j] = idx[pos]; }
-                    break;
-                }
-                if pos == 0 { break; }
-            }
-            if pos == 0 && idx[0] >= big.len() { break; }
-            if idx[0] >= big.len() { break; }
+    kept.sort_by(|a, b| b.blood.partial_cmp(&a.blood).unwrap().then(b.leech.partial_cmp(&a.leech).unwrap()));
+    let mut final_kept: Vec<Gem> = Vec::new();
+    let mut best_leech = f64::NEG_INFINITY;
+    for g in kept.iter() {
+        if g.leech > best_leech {
+            final_kept.push(*g);
+            best_leech = g.leech;
         }
     }
-
-    let mut res: Vec<(f64, u64, Gem, u32, String)> =
-        best.into_iter().map(|(c, (gr, g, pk, d))| (gr, c, g, pk, d)).collect();
-    res.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-
-    println!("\nТоп-20 по Growth (>4M, слоты <= {}):", MAX_SLOTS);
-    println!("{:>11} {:>9} {:>6} {:>6} {:>10}  {}", "cost", "Growth", "grade", "slots", "vs 3M", "состав");
-    for (gr, nc, g, pk, desc) in res.iter().take(20) {
-        println!("{:>11} {:>9.6} {:>6} {:>6} {:>+9.4}%  {}", nc, gr, g.grade + 1, pk, (gr / bg - 1.0) * 100.0, desc);
+    // кэп: оставляем топ по Power среди Pareto-фронта
+    if final_kept.len() > POOL_CAP {
+        final_kept.sort_by(|a, b| b.power().partial_cmp(&a.power()).unwrap());
+        final_kept.truncate(POOL_CAP);
     }
-
-    println!("\nЛучший в диапазонах:");
-    for (lo, hi) in [(4e6, 8e6), (8e6, 16e6), (16e6, 32e6), (32e6, 64e6), (64e6, 128e6), (128e6, 256e6), (256e6, 2e9)] {
-        if let Some((gr, nc, g, pk, desc)) = res.iter().find(|r| r.1 as f64 >= lo && (r.1 as f64) < hi) {
-            println!("  {:>5.0}-{:>5.0}M: cost={:<10} Growth={:.6} grade={:<3} slots={:<3} ({}) vs 3M {:+.4}%",
-                lo / 1e6, hi / 1e6, nc, gr, g.grade + 1, pk, desc, (gr / bg - 1.0) * 100.0);
-        } else {
-            println!("  {:>5.0}-{:>5.0}M: нет", lo / 1e6, hi / 1e6);
-        }
-    }
-    println!("\nвремя {:?}", t0.elapsed());
+    *pool = final_kept;
 }
 
-fn build_pool(limit: u64, topk: usize) -> HashMap<u64, Vec<Gem>> {
+fn build_pool(max_cost: u64) -> HashMap<u64, Vec<Gem>> {
     let mut pool: HashMap<u64, Vec<Gem>> = HashMap::new();
     pool.insert(1, vec![Gem::base_m()]);
-    for cost in 2..=limit {
+    let t0 = std::time::Instant::now();
+
+    for cost in 2..=max_cost {
         let mut cands: Vec<Gem> = Vec::new();
-        let mut seen: HashSet<(u32, u64, u64)> = HashSet::new();
-        for c1 in 1..=(cost / 2) {
+        let j0 = cost / 11;
+        let eoc = cost / 2;
+        for c1 in j0..=eoc {
             let c2 = cost - c1;
             if let (Some(p1), Some(p2)) = (pool.get(&c1), pool.get(&c2)) {
                 for g1 in p1 {
                     for g2 in p2 {
+                        let dg = (g1.grade as i64 - g2.grade as i64).abs();
+                        if dg > 2 { continue; }
                         let g = combine(g1, g2);
-                        let k = (g.grade, (g.leech * 1e6).round() as u64, (g.blood * 1e6).round() as u64);
-                        if seen.insert(k) { cands.push(g); }
+                        if g.peak > MAX_SLOTS { continue; }
+                        cands.push(g);
                     }
                 }
             }
         }
         if !cands.is_empty() {
-            cands.sort_by(|a, b| b.power().partial_cmp(&a.power()).unwrap());
-            cands.truncate(topk);
+            pareto_compress(&mut cands);
             pool.insert(cost, cands);
+        }
+        if cost % 10000 == 0 || cost == max_cost {
+            let total: usize = pool.values().map(|v| v.len()).sum();
+            eprintln!("cost {} done, pools {}, total gems {}, elapsed {:?}", cost, pool.len(), total, t0.elapsed());
         }
     }
     pool
 }
 
-fn build() {
-    let t0 = std::time::Instant::now();
-    let bi = builtin();
-    let base = bi.iter().find(|e| e.0 == 3070075).unwrap();
-    let bg = gem_of(base).growth();
-    println!("Эталон 3M: Growth={:.6}", bg);
-
-    let limit = 8192u64;
-    println!("Строю DP-пул до {}...", limit);
-    let pool = build_pool(limit, 6);
-    println!("пул готов за {:?}, стоимостей {}", t0.elapsed(), pool.len());
-
-    // Жадная достройка: от встроенного 4M добавляем поддеревья из пула,
-    // максимизируя Growth итога. Каждый добавленный камень — лист (готовый из пула).
-    let start = bi.iter().find(|e| e.0 == 4194304).unwrap();
-    let mut cur = gem_of(start);
-    let mut cur_peak = start.4;
-    println!("\nЖадная достройка от 4M:");
-    println!("  старт cost={} Growth={:.6}", cur.cost, cur.growth());
-
-    let mut costs: Vec<u64> = pool.keys().cloned().collect();
-    costs.sort();
-
-    for step in 0..40 {
-        let mut best: Option<(f64, Gem, u64, u32)> = None;
-        for &s in &costs {
-            if s > limit { break; }
-            for cand in &pool[&s] {
-                let nr = combine(&cur, cand);
-                let pk = cur_peak.max(2);
-                if pk > MAX_SLOTS { continue; }
-                let gr = nr.growth();
-                if best.is_none() || gr > best.unwrap().0 {
-                    best = Some((gr, nr, s, pk));
-                }
-            }
-        }
-        if let Some((gr, nr, s, pk)) = best {
-            cur = nr;
-            cur_peak = pk;
-            println!("  +{:<6} -> cost={:<10} Growth={:.6} slots={} ({:+.4}% vs 3M)",
-                s, cur.cost, gr, pk, (gr / bg - 1.0) * 100.0);
-            if cur.cost > 100_000_000 { break; }
-        } else { break; }
-        let _ = step;
-    }
-
-    // Также: достройка от 3M
-    println!("\nЖадная достройка от 3M:");
-    let mut cur = gem_of(base);
-    let mut cur_peak = base.4;
-    for _ in 0..40 {
-        let mut best: Option<(f64, Gem, u64, u32)> = None;
-        for &s in &costs {
-            if s > limit { break; }
-            for cand in &pool[&s] {
-                let nr = combine(&cur, cand);
-                let pk = cur_peak.max(2);
-                if pk > MAX_SLOTS { continue; }
-                let gr = nr.growth();
-                if best.is_none() || gr > best.unwrap().0 {
-                    best = Some((gr, nr, s, pk));
-                }
-            }
-        }
-        if let Some((gr, nr, s, pk)) = best {
-            cur = nr;
-            cur_peak = pk;
-            println!("  +{:<6} -> cost={:<10} Growth={:.6} slots={} ({:+.4}% vs 3M)",
-                s, cur.cost, gr, pk, (gr / bg - 1.0) * 100.0);
-            if cur.cost > 100_000_000 { break; }
-        } else { break; }
-    }
-
-    println!("\nвремя {:?}", t0.elapsed());
+fn best_at(pool: &HashMap<u64, Vec<Gem>>, cost: u64) -> Option<Gem> {
+    pool.get(&cost).and_then(|v| v.iter().max_by(|a, b| a.power().partial_cmp(&b.power()).unwrap()).copied())
 }
 
 fn main() {
-    let mode = std::env::args().nth(1).unwrap_or_else(|| "scan".to_string());
-    match mode.as_str() {
-        "build" => build(),
-        _ => scan(),
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(|s| s.as_str()).unwrap_or("build");
+    let target: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10_000_000);
+
+    match mode {
+        "query" => {
+            eprintln!("Building pool up to {}...", target);
+            let pool = build_pool(target);
+            if let Some(g) = best_at(&pool, target) {
+                println!("cost={} grade={} leech={:.6} blood={:.6} power={:.6} growth={:.6} peak={}",
+                    g.cost, g.grade + 1, g.leech, g.blood, g.power(), g.growth(), g.peak);
+            } else {
+                println!("no recipe at cost {}", target);
+            }
+        }
+        _ => {
+            let max_cost = target.min(18_000_000_000_000_000_000); // u64 safe limit ~1.8e19
+            eprintln!("Building pool up to {} (slots <= {})...", max_cost, MAX_SLOTS);
+            let pool = build_pool(max_cost);
+            // лучшие рецепты >6454089
+            let mut results: Vec<(f64, u64, Gem)> = Vec::new();
+            for (&cost, gems) in &pool {
+                if cost <= 6454089 { continue; }
+                if let Some(g) = gems.iter().max_by(|a, b| a.power().partial_cmp(&b.power()).unwrap()) {
+                    results.push((g.growth(), cost, *g));
+                }
+            }
+            results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            println!("\nTop recipes >6454089 by Growth:");
+            println!("{:>12} {:>9} {:>6} {:>6} {:>12} {:>12} {:>9}", "cost", "growth", "grade", "slots", "leech", "blood", "power");
+            for (gr, cost, g) in results.iter().take(30) {
+                println!("{:>12} {:>9.6} {:>6} {:>6} {:>12.4} {:>12.4} {:>9.4}",
+                    cost, gr, g.grade + 1, g.peak, g.leech, g.blood, g.power());
+            }
+            // эталон
+            if let Some(g) = best_at(&pool, 6454089) {
+                println!("\nReference 6454089: growth={:.6} grade={} slots={}", g.growth(), g.grade + 1, g.peak);
+            }
+            if let Some(g) = best_at(&pool, 3070075) {
+                println!("Reference 3070075: growth={:.6} grade={} slots={}", g.growth(), g.grade + 1, g.peak);
+            }
+        }
     }
 }
