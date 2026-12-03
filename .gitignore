@@ -39,3 +39,8 @@ ClaudeTranscriptsBackup.xml
 SyncWatch-blanki.xml
 fix-silent-robocopy.ps1
 fix-silent-tasks.ps1
+
+-=context=-.md
+-=chat-log=-.txt
+# сборка Rust-оптимизатора
+recipe-opt/target/
