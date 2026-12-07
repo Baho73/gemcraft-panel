@@ -1,5 +1,5 @@
-// Query полной table_leech для лучших рецептов с peak <= 36.
-// Исправлено: f64 вместо f32, сортировка по grade (как в C++ оригинале).
+// Query table_leech: топ по Growth, затем peak только для кандидатов.
+// Двухфазный подход: 1) загрузка + топ-K без peak, 2) peak для кандидатов.
 // Запуск: cargo run --release -- query-leech <table_path> [max_cost]
 
 use std::fs::File;
@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader};
 use std::time::Instant;
 
 const MAX_SLOTS: u32 = 36;
+const TOP_K: usize = 200; // кандидатов для проверки peak
 const B64: &[u8; 64] = b"0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmno";
 fn dec64(s: &str) -> u32 {
     let mut n = 0u32;
@@ -18,20 +19,18 @@ fn dec64(s: &str) -> u32 {
 }
 
 #[derive(Clone, Copy)]
-struct Gem { grade: u16, cost: u32, leech: f64, blood: f64, peak: u16 }
+struct Gem { grade: u16, cost: u32, leech: f64, blood: f64 }
 impl Gem {
     #[inline(always)] fn power(&self) -> f64 { self.leech * self.blood }
     fn growth(&self) -> f64 { if self.cost <= 1 { 0.0 } else { self.power().ln() / (self.cost as f64).ln() } }
 }
 
-#[inline(always)] fn cc(v1: f64, v2: f64, hi: f64, lo: f64) -> f64 { hi*v1.max(v2)+lo*v1.min(v2) }
+#[derive(Clone, Copy)]
+struct Parents { fp: u32, fi: u32, mi: u32 } // father_pool, father_idx, mother_idx
 
-// Combine как в C++ managem_utils.h: gem1 всегда с большим grade.
-// При dg==0: grade = gem1.grade + 1 (оба равны, неважно порядок).
-// При dg>=1: grade = gem1.grade (больший).
+#[inline(always)] fn cc(v1: f64, v2: f64, hi: f64, lo: f64) -> f64 { hi*v1.max(v2)+lo*v1.min(v2) }
 #[inline(always)]
 fn combine(a: &Gem, b: &Gem) -> Gem {
-    // Обеспечиваем g1.grade >= g2.grade (как switch(delta) в C++)
     let (g1, g2) = if a.grade >= b.grade { (a, b) } else { (b, a) };
     let dg = (g1.grade as i32 - g2.grade as i32).unsigned_abs();
     let (grade, kb0, kb1, kl0, kl1) = if dg == 0 {
@@ -41,12 +40,23 @@ fn combine(a: &Gem, b: &Gem) -> Gem {
     } else {
         (g1.grade, 0.80, 0.27, 0.90, 0.38)
     };
-    Gem {
-        grade, cost: g1.cost + g2.cost,
-        leech: cc(g1.leech, g2.leech, kl0, kl1),
-        blood: cc(g1.blood, g2.blood, kb0, kb1),
-        peak: a.peak.max(1 + b.peak),
+    Gem { grade, cost: g1.cost + g2.cost, leech: cc(g1.leech, g2.leech, kl0, kl1), blood: cc(g1.blood, g2.blood, kb0, kb1) }
+}
+
+// Рекурсивный peak с мемоизацией. pp = плоский массив родителей по пулам.
+fn tree_peak(pp: &[Vec<Parents>], pool: u32, idx: u32, cache: &mut Vec<Vec<Option<u32>>>) -> u32 {
+    if let Some(p) = cache[pool as usize][idx as usize] { return p; }
+    let par = pp[pool as usize][idx as usize];
+    if par.fp == u32::MAX {
+        cache[pool as usize][idx as usize] = Some(1);
+        return 1;
     }
+    let vm = pool - 1 - par.fp;
+    let pl = tree_peak(pp, par.fp, par.fi, cache);
+    let pr = tree_peak(pp, vm, par.mi, cache);
+    let peak = pl.max(1 + pr).min(pr.max(1 + pl));
+    cache[pool as usize][idx as usize] = Some(peak);
+    peak
 }
 
 fn main() {
@@ -54,7 +64,7 @@ fn main() {
     let path = args.get(2).map(|s| s.as_str()).unwrap_or("../gemforce-tables/table_leech_full");
     let max_cost: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(8388608);
 
-    eprintln!("Loading leech table up to {}...", max_cost);
+    eprintln!("Phase 1: Loading table up to {}, collecting top-{} by Growth...", max_cost, TOP_K);
     let t0 = Instant::now();
     let f = File::open(path).unwrap();
     let reader = BufReader::with_capacity(1 << 20, f);
@@ -66,58 +76,71 @@ fn main() {
     lines.next(); lines.next();
 
     let mut pools: Vec<Vec<Gem>> = Vec::with_capacity(max_cost as usize);
-    pools.push(vec![Gem { grade: 0, cost: 1, leech: 1.0, blood: 1.0, peak: 1 }]);
+    let mut pp: Vec<Vec<Parents>> = Vec::with_capacity(max_cost as usize);
+    pools.push(vec![Gem { grade: 0, cost: 1, leech: 1.0, blood: 1.0 }]);
+    pp.push(vec![Parents { fp: u32::MAX, fi: 0, mi: 0 }]);
 
+    // Мин-куча топ-K по Growth
+    let mut top: Vec<(f64, u32, u32)> = Vec::with_capacity(TOP_K + 1); // (growth, cost, idx_in_pool)
     let mut count = 1u32;
-    let mut best_results: Vec<(f64, u32, Gem)> = Vec::new();
 
     while count <= max_cost {
         let pl = match lines.next() { Some(Ok(l)) => l, _ => break };
         let plen: usize = pl.trim().parse().unwrap_or(0);
         if plen == 0 { break; }
         let mut gems = Vec::with_capacity(plen);
+        let mut parents = Vec::with_capacity(plen);
         for _ in 0..plen {
             let rec = lines.next().unwrap().unwrap();
             let p: Vec<&str> = rec.trim().split(' ').collect();
-            let vf = dec64(p[0]); let of = dec64(p[1]) as usize; let om = dec64(p[2]) as usize;
+            let vf = dec64(p[0]); let of = dec64(p[1]); let om = dec64(p[2]);
             let vm = count - 1 - vf;
-            gems.push(combine(&pools[vf as usize][of], &pools[vm as usize][om]));
+            gems.push(combine(&pools[vf as usize][of as usize], &pools[vm as usize][om as usize]));
+            parents.push(Parents { fp: vf, fi: of, mi: om });
         }
         lines.next(); lines.next();
 
-        // Ищем лучший по Power БЕЗ фильтра peak (peak из GFON некорректен).
-        // Peak нужно считать по дереву рецепта отдельно.
-        if let Some(g) = gems.iter().max_by(|a, b| a.power().partial_cmp(&b.power()).unwrap()) {
-            best_results.push((g.growth(), count, *g));
-        }
-
-        // Debug: выводим камни на контрольных cost
-        if count == 6454089 || count == 8388608 || count == 12703 {
-            eprintln!("DEBUG cost {}: pool size {}", count, gems.len());
-            for (i, g) in gems.iter().enumerate().take(5) {
-                eprintln!("  [{}] grade={} leech={:.6} blood={:.6} power={:.6} peak={}", i, g.grade+1, g.leech, g.blood, g.power(), g.peak);
-            }
-            if let Some(best) = gems.iter().max_by(|a,b| a.power().partial_cmp(&b.power()).unwrap()) {
-                eprintln!("  BEST: grade={} leech={:.6} blood={:.6} power={:.6} growth={:.6} peak={}", best.grade+1, best.leech, best.blood, best.power(), best.growth(), best.peak);
+        // Лучший по Power в этом пуле
+        if let Some((bi, bg)) = gems.iter().enumerate().max_by(|(_, a), (_, b)| a.power().partial_cmp(&b.power()).unwrap()) {
+            let gr = bg.growth();
+            if top.len() < TOP_K || gr > top.last().unwrap().0 {
+                top.push((gr, count, bi as u32));
+                top.sort_unstable_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                top.truncate(TOP_K);
             }
         }
 
         pools.push(gems);
+        pp.push(parents);
         count += 1;
-        if count % 500000 == 0 {
-            eprintln!("  loaded {} costs, {} results with peak<=36, {:.1}s", count, best_results.len(), t0.elapsed().as_secs_f64());
+        if count % 1000000 == 0 {
+            eprintln!("  loaded {} costs, top Growth={:.6}, {:.1}s", count, top.first().map(|t| t.0).unwrap_or(0.0), t0.elapsed().as_secs_f64());
         }
     }
 
-    eprintln!("Loaded {} costs in {:.1}s", pools.len(), t0.elapsed().as_secs_f64());
-    eprintln!("Found {} costs with peak<=36 recipes", best_results.len());
+    eprintln!("Phase 1 done: {} costs in {:.1}s", pools.len(), t0.elapsed().as_secs_f64());
+    eprintln!("Phase 2: Computing tree peak for {} candidates...", top.len());
+    let t1 = Instant::now();
 
-    best_results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
-    println!("\n=== Top-30 recipes by Growth (peak from GFON unreliable) ===");
-    println!("{:>10} {:>9} {:>6} {:>6} {:>12} {:>12} {:>10}", "cost", "growth", "grade", "slots", "leech", "blood", "power");
-    for (gr, c, g) in best_results.iter().take(30) {
-        println!("{:>10} {:>9.6} {:>6} {:>6} {:>12.4} {:>12.4} {:>10.4e}", c, gr, g.grade + 1, g.peak, g.leech, g.blood, g.power());
+    let mut cache: Vec<Vec<Option<u32>>> = pp.iter().map(|p| vec![None; p.len()]).collect();
+    let mut results: Vec<(f64, u32, Gem, u32)> = Vec::new();
+
+    for &(gr, cost, idx) in &top {
+        let peak = tree_peak(&pp, cost - 1, idx, &mut cache);
+        if peak <= MAX_SLOTS {
+            let g = pools[(cost - 1) as usize][idx as usize];
+            results.push((gr, cost, g, peak));
+        }
     }
-    println!("\nReference mc6454089: Growth=0.647338");
-    println!("Reference mc8388608: Growth=0.647218");
+
+    eprintln!("Phase 2 done in {:.1}s, {} pass peak<=36", t1.elapsed().as_secs_f64(), results.len());
+
+    results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    println!("\n=== Top recipes with correct peak <= {} ===", MAX_SLOTS);
+    println!("{:>10} {:>9} {:>6} {:>6} {:>12} {:>12} {:>10}", "cost", "growth", "grade", "slots", "leech", "blood", "power");
+    for (gr, c, g, pk) in results.iter().take(30) {
+        println!("{:>10} {:>9.6} {:>6} {:>6} {:>12.4} {:>12.4} {:>10.4e}", c, gr, g.grade + 1, pk, g.leech, g.blood, g.power());
+    }
+    println!("\nReference mc6454089: Growth=0.647338, peak=21");
+    eprintln!("\nTotal: {:.1}s", t0.elapsed().as_secs_f64());
 }
