@@ -9,6 +9,7 @@
         <V-M-PAUSE-POLICY />
         <V-M-CHAIN />
         <V-M-PANEL />
+        <V-M-WATCHDOG />
         <V-M-CLI />
       </Owns>
     </VD-MAIN>

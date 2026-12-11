@@ -21,9 +21,13 @@
       <Path>chain.py</Path>
     </M-CHAIN>
     <M-PANEL>
-      <Summary>Окно-пульт tkinter и покадровый цикл: снимок, детекторы, мана, события паузы в M-PAUSE-POLICY, запуск M-CHAIN по отсутствию заморозки; автобросок двух копий камня в жёлтый водоворот (с паузой); настройки в digit_grab.json, журналы событий и ошибок.</Summary>
+      <Summary>Окно-пульт tkinter и покадровый цикл: снимок, детекторы, мана, события паузы в M-PAUSE-POLICY, запуск M-CHAIN по отсутствию заморозки; автобросок двух копий камня в жёлтый водоворот (с паузой); настройки в digit_grab.json, журналы событий и ошибок. Каждый кадр пишет waves/heartbeat для сторожа M-WATCHDOG.</Summary>
       <Path>panel.py</Path>
     </M-PANEL>
+    <M-WATCHDOG>
+      <Summary>Сторож пульта: независимый процесс, следит за waves/heartbeat; устарел — щёлкает кнопку «II» (real_click на 23,24, идемпотентно), ставя игру на паузу. Пробел не шлёт, снятия паузы не делает.</Summary>
+      <Path>watchdog.py</Path>
+    </M-WATCHDOG>
     <M-CLI>
       <Summary>Точка запуска: окно-пульт, select (область маны), test (самопроверки), check (сверка с digit_truth.json), space (пробный пробел через M-PAUSE-POLICY).</Summary>
       <Path>digit_grab.py</Path>

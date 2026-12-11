@@ -55,10 +55,20 @@
       <Scenario>success: окно запускается, freeze/stats.tsv обновляется каждую секунду, в digit_errors.log нет новых ошибок (живая проверка).</Scenario>
       <Scenario>success: по digit_events.tsv нет двух пробелов в пределах ожидания отклика; отложенные события дают паузу после цепочки.</Scenario>
       <Scenario>success: жёлтый водоворот с галочкой «бросать в водоворот» — пауза, 2 копии камня из ячейки в каждый жёлтый водоворот, пауза снята; ошибок в digit_errors.log нет (живая проверка).</Scenario>
+      <Scenario>success: waves/heartbeat обновляется каждый кадр (mtime свежий), пока пульт жив.</Scenario>
       <TestFiles>
         <File>panel.py</File>
       </TestFiles>
     </V-M-PANEL>
+    <V-M-WATCHDOG>
+      <Priority>high</Priority>
+      <Command>python watchdog.py once</Command>
+      <Scenario>success: python watchdog.py once печатает возраст heartbeat (число секунд или None), не падает.</Scenario>
+      <Scenario>success: свежий heartbeat — сторож молчит; устаревший + окно игры — один щелчок «II», запись в waves/watchdog.log, повторных щелчков нет до возврата heartbeat (живая проверка).</Scenario>
+      <TestFiles>
+        <File>watchdog.py</File>
+      </TestFiles>
+    </V-M-WATCHDOG>
     <V-M-CLI>
       <Priority>low</Priority>
       <Command>python digit_grab.py test</Command>

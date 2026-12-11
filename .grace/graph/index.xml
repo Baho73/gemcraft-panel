@@ -9,6 +9,7 @@
         <M-PAUSE-POLICY />
         <M-CHAIN />
         <M-PANEL />
+        <M-WATCHDOG />
         <M-CLI />
       </Owns>
     </GD-MAIN>

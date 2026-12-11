@@ -551,6 +551,10 @@ def loop(interval):
     def step():
         """Один кадр. Любая ошибка внутри не должна останавливать опрос (так 6.10 в 01:29 встало всё: паузы,
         цепочка) — пишем её и продолжаем со следующего кадра."""
+        try:  # heartbeat для сторожа (M-WATCHDOG): умер пульт — сторож поставит паузу щелчком по «II»
+            (HERE / "waves" / "heartbeat").write_text(str(time.time()), encoding="utf-8")
+        except OSError:
+            pass
         flag = HERE / "restart.flag"  # Claude просит закрыться для перезапуска (Иван, 23.10) — только между делами
         if (flag.exists() and st.get("enrage_job") is None and st.get("swirl_job") is None
                 and not st.get("enrage_due") and not st.get("swirl_pending") and not chain.on):

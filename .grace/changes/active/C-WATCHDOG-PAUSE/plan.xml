@@ -1,0 +1,69 @@
+<GraceChangePlan graceVersion="4.0" status="approved">
+  <C-WATCHDOG-PAUSE>
+    <IntentSummary>Добавить сторож пульта: panel.py пишет heartbeat-файл каждый шаг; новый модуль watchdog.py (M-WATCHDOG) при устаревшем heartbeat щёлкает кнопку «II» (real_click 23,24), ставя игру на паузу. Обновить граф (M-WATCHDOG) и верификацию (V-M-WATCHDOG). Сторож запускается отдельной Task Scheduler-задачей.</IntentSummary>
+    <BaselineAssertions>
+      <MustExist><Value>M-PANEL</Value></MustExist>
+      <MustExist><Value>M-CAPTURE</Value></MustExist>
+      <MustExist><Value>panel.py</Value></MustExist>
+      <MustExist><Value>capture.py</Value></MustExist>
+      <MustExist><Value>detectors.py</Value></MustExist>
+    </BaselineAssertions>
+    <TargetAssertions>
+      <MustVerify><Module>M-PANEL</Module></MustVerify>
+      <MustVerify><Module>M-WATCHDOG</Module></MustVerify>
+      <MustPassCommand><Command>python digit_grab.py test</Command></MustPassCommand>
+    </TargetAssertions>
+    <DurableScope>
+      <GraphAnchors>
+        <M-PANEL />
+        <M-WATCHDOG />
+      </GraphAnchors>
+      <VerificationAnchors>
+        <V-M-PANEL />
+        <V-M-WATCHDOG />
+      </VerificationAnchors>
+    </DurableScope>
+    <ObservedWriteScope>
+      <File>panel.py</File>
+      <File>watchdog.py</File>
+    </ObservedWriteScope>
+    <ImplementationPlan>
+      <T-001>
+        <Title>panel.py: heartbeat-файл каждый шаг</Title>
+        <DependsOn></DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>В step() каждый кадр пишется waves/heartbeat с текущим временем (time.time).</Criterion>
+          <Criterion>Запись не мешает циклу и не падает при OSError.</Criterion>
+        </AcceptanceCriteria>
+        <Verification><Command>python digit_grab.py test</Command></Verification>
+      </T-001>
+      <T-002>
+        <Title>watchdog.py (M-WATCHDOG): сторож с щелчком по «II»</Title>
+        <DependsOn>T-001</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>Читает title из digit_grab.json, находит окно find_window.</Criterion>
+          <Criterion>Цикл каждые 2 с: heartbeat свежий — тишина и перевзвод; устарел дольше 5 с — один real_click(hwnd, 23, 24) и развзвод до возврата heartbeat.</Criterion>
+          <Criterion>Срабатывание пишется в waves/watchdog.log; курсор возвращается (real_click).</Criterion>
+        </AcceptanceCriteria>
+        <Verification><Command>python digit_grab.py test</Command></Verification>
+      </T-002>
+      <T-003>
+        <Title>GRACE durable: граф (M-WATCHDOG) и верификация (V-M-WATCHDOG)</Title>
+        <DependsOn>T-001, T-002</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>graph/index.xml и graph/main.xml содержат M-WATCHDOG; verification/index.xml и main.xml содержат V-M-WATCHDOG.</Criterion>
+          <Criterion>XML корректен, индексы согласованы.</Criterion>
+        </AcceptanceCriteria>
+        <Verification><Command>grace lint --path .</Command></Verification>
+      </T-003>
+      <T-004>
+        <Title>Запуск сторожа: Task Scheduler «GemCraftWatchdog»</Title>
+        <DependsOn>T-002</DependsOn>
+        <AcceptanceCriteria>
+          <Criterion>Зарегистрирована задача при входе в систему, запускающая pythonw watchdog.py.</Criterion>
+        </AcceptanceCriteria>
+        <Verification><Command>Get-ScheduledTask GemCraftWatchdog</Command></Verification>
+      </T-004>
+    </ImplementationPlan>
+  </C-WATCHDOG-PAUSE>
+</GraceChangePlan>

@@ -1,0 +1,44 @@
+<GraceChangeSpec graceVersion="4.0" status="approved">
+  <C-WATCHDOG-PAUSE>
+    <Summary>Сторож пульта: отдельный процесс, который при пропаже пульта (нет heartbeat) ставит игру на паузу щелчком по кнопке «II» — идемпотентно, без пробела-переключателя.</Summary>
+    <Problem>Пульт (pythonw digit_grab.py) может умереть молча — OOM, Windows Update/замена DLL, крах потока. Игра остаётся в состоянии run без паузы и сливается. Ничего, что пережило бы падение пульта, паузу не ставит.</Problem>
+    <Goals>
+      <Goal>Пульт каждый шаг записывает heartbeat-файл с временем.</Goal>
+      <Goal>Новый процесс watchdog.py (независимый от пульта): если heartbeat устарел дольше порога и окно игры есть — щёлкает кнопку «II» (real_click на 23,24), ставит игру на паузу.</Goal>
+      <Goal>Щелчок идемпотентен: сколько бы раз ни сработал сторож, игра на паузе останется на паузе; повторный щелчок — только после возврата heartbeat.</Goal>
+      <Goal>Сторож переживает падение пульта и штатный перезапуск (restart.flag) — на время отсутствия пульта игра стоит на паузе.</Goal>
+    </Goals>
+    <Constraints>
+      <Constraint>Пауза — только щелчком «II» через существующий capture.real_click, пробел не шлём (пробел — переключатель, опасен).</Constraint>
+      <Constraint>Никаких новых механизмов ввода; курсор после щелчка возвращается Ивану (это уже делает real_click).</Constraint>
+      <Constraint>Сторож не трогает игру, пока heartbeat свежий (пульт жив) — не вмешивается в работу пульта.</Constraint>
+      <Constraint>Настройки пути heartbeat и порога — константы в watchdog.py; окно игры берётся из digit_grab.json (title), как у пульта.</Constraint>
+    </Constraints>
+    <NonGoals>
+      <NonGoal>Не меняем M-PAUSE-POLICY и цепочку — пульт работает как раньше.</NonGoal>
+      <NonGoal>Не добавляем автоперезапуск пульта (есть restart.flag; автозапуск — отдельная задача).</NonGoal>
+      <NonGoal>Не меняем распознавание и детекторы.</NonGoal>
+    </NonGoals>
+    <AcceptanceCriteria>
+      <Criterion>watchdog.py запускается отдельно, находит окно игры по title из digit_grab.json.</Criterion>
+      <Criterion>Пока heartbeat свежий — сторож молчит, ни одного щелчка.</Criterion>
+      <Criterion>Heartbeat устарел (пульт умер) — один щелчок по «II»; повторных щелчков нет, пока heartbeat не вернётся.</Criterion>
+      <Criterion>Игра на паузе после срабатывания; курсор возвращён Ивану.</Criterion>
+      <Criterion>python digit_grab.py test проходит без регрессий.</Criterion>
+      <Criterion>Журнал сторожевых срабатываний в waves/watchdog.log.</Criterion>
+    </AcceptanceCriteria>
+    <AffectedAreas>
+      <M-PANEL />
+      <M-WATCHDOG />
+    </AffectedAreas>
+    <VerificationIntent>
+      <ExpectedCommand>python digit_grab.py test</ExpectedCommand>
+      <ExpectedEvidence>Сторож: устаревший heartbeat + окно игры — один щелчок «II», лог в waves/watchdog.log; свежий heartbeat — тишина (живая проверка, нужна запущенная игра).</ExpectedEvidence>
+    </VerificationIntent>
+    <Assumptions>
+      <Assumption>Кнопка «II» находится в (23,24) клиентской части окна игры (SPEED_X[0], SPEED_Y в detectors.py) и клик по ней идемпотентен.</Assumption>
+      <Assumption>Сторож запускается Task Scheduler-задачей «GemCraftWatchdog» при входе в систему, отдельно от пульта.</Assumption>
+      <Assumption>Heartbeat-файл — waves/heartbeat, пишется пультом каждый шаг (10/с).</Assumption>
+    </Assumptions>
+  </C-WATCHDOG-PAUSE>
+</GraceChangeSpec>
