@@ -68,7 +68,9 @@ def load(days):
     dated = []
     prev_t = None
     for t, v in reversed(rows):
-        if prev_t is not None and t > prev_t:
+        # переход через полночь: время суток прыгнуло вперёд (назад идём — значит
+        # предыдущая строка была вчера). Мелкий откат часов (<6ч) — не полночь.
+        if prev_t is not None and t > prev_t + 6 * 3600:
             cur -= timedelta(days=1)
         dated.append((datetime.combine(cur, datetime.min.time()) + timedelta(seconds=t), v))
         prev_t = t
