@@ -8,7 +8,7 @@
 import math
 import statistics
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import matplotlib
 matplotlib.use("Agg")
@@ -86,6 +86,7 @@ def main(days=7.0):
 
     ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M"))
     ax2.xaxis.set_major_locator(mdates.AutoDateLocator())
+    ax2.set_xlim(data[-1][0] - timedelta(days=days), data[-1][0])
     fig.autofmt_xdate()
     fig.tight_layout()
     out = HERE / "mana_rate.png"

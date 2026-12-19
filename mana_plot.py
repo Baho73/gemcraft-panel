@@ -116,6 +116,7 @@ def main(days=7.0):
 
     ax2.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M"))
     ax2.xaxis.set_major_locator(mdates.AutoDateLocator())
+    ax2.set_xlim(xs[-1] - timedelta(days=days), xs[-1])
     fig.autofmt_xdate()
     out = HERE / "mana_week.png"
     fig.tight_layout()
